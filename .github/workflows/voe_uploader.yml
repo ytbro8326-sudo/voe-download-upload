@@ -1,0 +1,159 @@
+name: VOE Video Uploader & File Manager
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Action to run"
+        required: true
+        default: "batch"
+        type: choice
+        options:
+          - batch
+          - download-upload
+          - batch-remote
+          - remote
+          - clone
+          - sync-html
+          - clean-duplicates
+          - delete
+          - delete-all
+      video_url:
+        description: "Video URL (Streamtape or direct link, for 'download-upload' or 'remote')"
+        required: false
+        default: ""
+        type: string
+      clone_code:
+        description: "VOE file code or URL (for 'clone' action)"
+        required: false
+        default: ""
+        type: string
+      title:
+        description: "Optional custom video title"
+        required: false
+        default: ""
+        type: string
+      folder_id:
+        description: "VOE folder ID (default: 0)"
+        required: false
+        default: "0"
+        type: string
+      delete_codes:
+        description: "Comma-separated VOE file codes (for 'delete' action)"
+        required: false
+        default: ""
+        type: string
+
+  push:
+    branches:
+      - main
+    paths:
+      - "remote_video_links_to_be_uploaded.txt"
+
+  schedule:
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: voe-uploader
+  cancel-in-progress: false
+
+jobs:
+  voe-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run VOE Uploader
+        env:
+          VOE_API_KEY: ${{ secrets.VOE_API_KEY }}
+          REMOTE_GITHUB_TOKEN: ${{ secrets.REMOTE_GITHUB_TOKEN }}
+          INPUT_ACTION: ${{ inputs.action || (github.event_name == 'schedule' && 'sync-html' || 'batch') }}
+          INPUT_VIDEO_URL: ${{ inputs.video_url }}
+          INPUT_CLONE_CODE: ${{ inputs.clone_code }}
+          INPUT_TITLE: ${{ inputs.title }}
+          INPUT_FOLDER_ID: ${{ inputs.folder_id || '0' }}
+          INPUT_DELETE_CODES: ${{ inputs.delete_codes }}
+        run: |
+          echo "Running action: $INPUT_ACTION"
+          case "$INPUT_ACTION" in
+            batch)
+              python voe_video_uploader.py --batch --folder-id "$INPUT_FOLDER_ID"
+              ;;
+            batch-remote)
+              python voe_video_uploader.py --batch-remote --folder-id "$INPUT_FOLDER_ID"
+              ;;
+            download-upload)
+              if [ -z "$INPUT_VIDEO_URL" ]; then
+                echo "Error: video_url input is required for 'download-upload' action." >&2
+                exit 1
+              fi
+              python voe_video_uploader.py --download-upload "$INPUT_VIDEO_URL" --title "$INPUT_TITLE" --folder-id "$INPUT_FOLDER_ID"
+              ;;
+            remote)
+              if [ -z "$INPUT_VIDEO_URL" ]; then
+                echo "Error: video_url input is required for 'remote' action." >&2
+                exit 1
+              fi
+              python voe_video_uploader.py --remote "$INPUT_VIDEO_URL" --title "$INPUT_TITLE" --folder-id "$INPUT_FOLDER_ID"
+              ;;
+            clone)
+              if [ -z "$INPUT_CLONE_CODE" ]; then
+                echo "Error: clone_code input is required for 'clone' action." >&2
+                exit 1
+              fi
+              python voe_video_uploader.py --clone "$INPUT_CLONE_CODE" --title "$INPUT_TITLE" --folder-id "$INPUT_FOLDER_ID"
+              ;;
+            sync-html)
+              python voe_video_uploader.py --sync-html
+              ;;
+            clean-duplicates)
+              python voe_video_uploader.py --clean-duplicates
+              ;;
+            delete)
+              if [ -z "$INPUT_DELETE_CODES" ]; then
+                echo "Error: delete_codes input is required for 'delete' action." >&2
+                exit 1
+              fi
+              python voe_video_uploader.py --delete "$INPUT_DELETE_CODES"
+              ;;
+            delete-all)
+              python voe_video_uploader.py --delete-all
+              ;;
+            *)
+              echo "Unknown action: $INPUT_ACTION" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Commit & push updated results and index.html
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -f index.html done_urls.txt upload_results.txt track_remote_json_database.txt voe_upload.log config.ini 2>/dev/null || true
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore(voe): update uploads & file manager [skip ci]"
+            git push
+          fi
